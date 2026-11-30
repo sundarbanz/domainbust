@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lookalike Domain Scan</title>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/*
+VOICE: clinical, like a threat desk console
+IDEA: an analyst's scan sheet
+PICTURE: the live results table with risk scores
+COLOUR and TYPE: black/white plus one alert red; Space Grotesk + Inter
+LAYOUT: one column, input bar on top, results below
+*/
+:root{--bg:#fff;--ink:#111;--mute:#666;--line:#e4e4e4;--red:#d7263d;--amber:#c98500;--green:#1f8a4c}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif}
+header{padding:32px max(5vw,16px) 8px}
+h1{font:700 clamp(28px,4vw,44px)/1.05 "Space Grotesk",sans-serif;margin:0 0 8px;text-wrap:balance}
+p.sub{color:var(--mute);max-width:70ch;margin:0}
+form{display:flex;flex-wrap:wrap;gap:10px;padding:20px max(5vw,16px);align-items:end}
+label{display:flex;flex-direction:column;font-size:13px;font-weight:600;gap:4px}
+input{font:16px Inter,sans-serif;padding:10px 12px;border:1px solid #bbb;border-radius:6px;min-width:200px}
+button{font:600 16px Inter,sans-serif;padding:11px 20px;border:0;border-radius:6px;background:var(--ink);color:#fff;cursor:pointer;min-height:44px}
+button:disabled{opacity:.5}
+#status{padding:0 max(5vw,16px);color:var(--mute);font-size:14px}
+.stats{display:flex;flex-wrap:wrap;gap:10px;padding:12px max(5vw,16px)}
+.stat{background:#f4f4f4;padding:12px 16px;border-radius:8px;min-width:150px}
+.stat b{display:block;font:700 28px "Space Grotesk",sans-serif}
+.stat.alert b{color:var(--red)}
+.wrap{padding:0 max(5vw,16px) 40px;overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;color:var(--mute)}
+td.score{font:700 16px "Space Grotesk",sans-serif;text-align:right;white-space:nowrap}
+.hi{color:var(--red)}.md{color:var(--amber)}.lo{color:var(--green)}
+.tag{display:inline-block;font-size:12px;padding:1px 7px;border-radius:10px;background:#f1f1f1;margin:1px 3px 1px 0}
+.tag.r{background:#fde8ea;color:var(--red)}
+footer{padding:0 max(5vw,16px) 40px;color:var(--mute);font-size:13px;max-width:80ch}
+</style>
+</head>
+<body>
+<header>
+<h1>Lookalike domain scan</h1>
+<p class="sub">Type a brand name and its real domain. The page generates hundreds of lookalike domains (typos, "-canada", "-outlet", "-official", new TLDs), checks which exist using public DNS, pulls registration data, and scores each one.</p>
+</header>
+<form id="f">
+<label>Brand word<input id="brand" value="saje" required></label>
+<label>Official domain(s), comma separated<input id="off" value="saje.ca, saje.com" required></label>
+<button id="go">Scan</button>
+</form>
+<div id="status">Ready.</div>
+<div class="stats" id="stats"></div>
+<div class="wrap"><table id="t"></table></div>
+<footer>How the score works: +35 registered in the last 12 months · +20 on a different DNS host than the brand · +15 resolves to a live server · +10 Shopify-hosted IP · +10 can receive email · +10 registrar or DNS often seen in fake-store networks (Alibaba, Xinnet, HiChina). Parked-for-sale domains are labelled. A high score means "investigate", not "proven fake". Data: dns.google (DNS-over-HTTPS) and rdap.org (registration data). Built by Abrar Murad.</footer>
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const MODS=["canada","ca","official","outlet","sale","shop","store","online","usa","us","clearance","deals","blackfriday","factory","boots"];
+const TLDS=["com","ca","shop","store","online","top","net","sale","xyz","co"];
+const RISKY=/alibaba|alidns|hichina|xinnet/i, PARK=/afternic|parklogic|dns-parking|sedo|bodis|parkingcrew|dan\.com/i;
+function candidates(b){
+  const n=new Set([b]);
+  for(const m of MODS){n.add(b+m);n.add(b+"-"+m);n.add(m+b);n.add(m+"-"+b);}
+  for(let i=0;i<b.length;i++){n.add(b.slice(0,i)+b.slice(i+1));n.add(b.slice(0,i)+b[i]+b.slice(i));if(i<b.length-1)n.add(b.slice(0,i)+b[i+1]+b[i]+b.slice(i+2));}
+  [["o","0"],["i","1"],["l","1"],["a","e"],["m","rn"]].forEach(([x,y])=>{if(b.includes(x))n.add(b.replace(x,y))});
+  const d=[];for(const x of n)if(x.length>2)for(const t of TLDS)d.push(x+"."+t);return [...new Set(d)];
+}
+async function dns(d,t){try{return await (await fetch(`https://dns.google/resolve?name=${encodeURIComponent(d)}&type=${t}`)).json()}catch(e){window.__fail=(window.__fail||0)+1;return{Status:-1}}}
+async function rdap(d){try{const r=await fetch("https://rdap.org/domain/"+d);if(!r.ok)return{};const j=await r.json();
+  const ev=k=>((j.events||[]).find(e=>e.eventAction===k)||{}).eventDate||"";
+  const reg=((j.entities||[]).find(e=>(e.roles||[]).includes("registrar"))?.vcardArray?.[1]||[]).find(v=>v[0]==="fn")?.[3]||"";
+  return{created:ev("registration").slice(0,10),registrar:reg}}catch(e){return{}}}
+async function pool(a,n,fn){const o=[];let i=0;await Promise.all(Array.from({length:n},async()=>{while(i<a.length){const x=a[i++];o.push(await fn(x));}}));return o}
+$("#f").addEventListener("submit",async e=>{
+  e.preventDefault();$("#go").disabled=true;$("#t").innerHTML="";$("#stats").innerHTML="";
+  const b=$("#brand").value.trim().toLowerCase().replace(/[^a-z0-9-]/g,"");
+  const offs=$("#off").value.split(",").map(s=>s.trim().toLowerCase()).filter(Boolean);
+  const offNS=new Set();for(const o of offs)((await dns(o,"NS")).Answer||[]).forEach(a=>offNS.add(a.data));
+  const c=candidates(b).filter(d=>!offs.includes(d));
+  let done=0;$("#status").textContent=`Checking ${c.length} lookalike domains…`;
+  const res=await pool(c,40,async d=>{const j=await dns(d,"A");if(++done%100===0)$("#status").textContent=`Checked ${done} of ${c.length}…`;return{d,exists:j.Status===0,A:(j.Answer||[]).filter(a=>a.type===1).map(a=>a.data)}});
+  if((window.__fail||0)>=c.length*0.9){$("#status").innerHTML="<b style=\"color:#d7263d\">Blocked: this viewer won't let the page reach the internet. Download the file and open it in Chrome or Safari.</b>";$("#go").disabled=false;window.__fail=0;return;}
+  const live=res.filter(r=>r.exists);
+  $("#status").textContent=`${live.length} registered. Pulling registration data…`;
+  const cut=new Date(Date.now()-365*864e5).toISOString().slice(0,10);
+  const rows=await pool(live,8,async r=>{
+    const [ns,mx,rd]=await Promise.all([dns(r.d,"NS"),dns(r.d,"MX"),rdap(r.d)]);
+    const nsl=(ns.Answer||[]).map(a=>a.data), own=nsl.some(x=>offNS.has(x));
+    const hasMX=(mx.Answer||[]).some(a=>a.type===15), shopify=r.A.some(ip=>ip.startsWith("23.227.38."));
+    const parked=PARK.test(nsl.join(" ")), risky=RISKY.test(nsl.join(" ")+" "+(rd.registrar||""));
+    const recent=rd.created&&rd.created>=cut;
+    let s=0,tags=[];
+    if(own){tags.push("brand's own DNS")}else{
+      if(recent){s+=35;tags.push("new: "+rd.created)}
+      s+=20;
+      if(r.A.length){s+=15;tags.push("live server")}
+      if(shopify){s+=10;tags.push("Shopify")}
+      if(hasMX){s+=10;tags.push("receives email")}
+      if(risky){s+=10;tags.push("Alibaba/Xinnet")}
+      if(parked){s=Math.min(s,40);tags.push("parked / for sale")}
+    }
+    return{...r,s,tags,created:rd.created||"?",registrar:rd.registrar||"?"};
+  });
+  rows.sort((a,b)=>b.s-a.s);
+  const hi=rows.filter(r=>r.s>=60).length, nw=rows.filter(r=>r.tags.some(t=>t.startsWith("new"))).length;
+  $("#stats").innerHTML=[[c.length,"lookalikes checked"],[live.length,"registered"],[nw,"registered in last 12 months"],[hi,"high risk (60+)"]].map(([v,l],i)=>`<div class="stat${i===3&&hi?" alert":""}"><b>${v}</b>${l}</div>`).join("");
+  $("#t").innerHTML=`<tr><th>Domain</th><th>Signals</th><th>Registered</th><th>Registrar</th><th style="text-align:right">Risk</th></tr>`+
+    rows.map(r=>`<tr><td><b>${esc(r.d)}</b></td><td>${r.tags.map(t=>`<span class="tag${/new|Alibaba|Shopify/.test(t)?" r":""}">${esc(t)}</span>`).join("")}</td><td>${esc(r.created)}</td><td>${esc(r.registrar)}</td><td class="score ${r.s>=60?"hi":r.s>=35?"md":"lo"}">${r.s}</td></tr>`).join("");
+  $("#status").textContent=`Done. Scanned ${new Date().toLocaleString()}.`;$("#go").disabled=false;
+});
+}
+</script>
+</body>
+</html>
